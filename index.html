@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>แดชบอร์ดระบบรดน้ำอัตโนมัติ</title>
+<meta name="claude:search" content="แดชบอร์ดสาธารณะแสดงผลระบบรดน้ำต้นไม้อัตโนมัติด้วย ESP32 แบบเรียลไทม์ ผู้ชมดูความชื้นดิน ระดับน้ำในถัง สถานะปั๊ม กราฟย้อนหลัง 24 ชั่วโมงหรือ 7 วัน ประวัติการรดน้ำ และการแจ้งเตือน จากข้อมูลจริงที่อุปกรณ์ส่งขึ้น Firebase หน้าตาโทนฟ้าอ่อน มีแถบสรุปสีฟ้าด้านบนพร้อมรูปถังน้ำและตัวเลขหลัก ตามด้วยกราฟเส้นความชื้นที่มีแถบช่วงเวลาปั๊มทำงาน คล้ายหน้าจอมอนิเตอร์ IoT หรือ smart garden dashboard">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: หน้าจอเฝ้าดูที่บอกข้อสรุปก่อน ตัวเลขหลักและกราฟอยู่จอแรก
+   IDEA: แผงหน้าปัดตู้ควบคุมรดน้ำ ที่มีหลอดแก้วดูระดับน้ำ (sight glass) ข้างถัง
+   PICTURE: ถังน้ำพร้อมขั้ว Low/High และกราฟความชื้นดินที่แรเงาช่วงปั๊มทำงาน
+   COLOUR and TYPE: ฟ้าอ่อนเต็มแถบ + น้ำเงินเข้มเป็นตัวอักษร + ฟ้าสดสำหรับน้ำ; Anuphan
+   LAYOUT: แถบสรุปสีฟ้าบนสุด -> กราฟเต็มความกว้าง -> ประวัติการรดและสรุปรายวัน */
+:root{color-scheme:light;
+--bg:#f6fbff;--ink:#0b2a45;--mute:#4f6c86;--line:#d4e5f3;--hero:#cfeafb;--heroLine:#0b2a4526;
+--soil:#0b5cad;--water:#2b93e0;--waterSoft:#8cc9f2;--warn:#8a5a00;--bad:#c9382b;--soft:#e7f3fc;--card:#ffffffb3}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Anuphan,"Noto Sans Thai","Leelawadee UI",Tahoma,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+h1,h2{line-height:1.08;text-wrap:balance;margin:0;font-weight:600}h2{font-size:22px}
+.fig{position:relative;min-height:340px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.hero{background:var(--hero);color:var(--ink)}
+.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;font-size:14px;color:var(--mute)}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:99px;background:var(--card);color:var(--ink);font-size:14px}
+.dot{width:10px;height:10px;border-radius:50%;background:#8a9a91}
+.chip.on .dot{background:#1f9d55;animation:pulse 2s infinite}.chip.off .dot{background:var(--bad)}
+@keyframes pulse{50%{opacity:.35}}
+.grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);grid-template-areas:'lead tank' 'figs tank' 'alerts tank';column-gap:clamp(20px,4vw,48px);margin-top:22px;align-items:center}
+.lead{grid-area:lead}.figs{grid-area:figs}.alerts{grid-area:alerts}.tankbox{grid-area:tank}
+.title{font-size:clamp(32px,5vw,48px)}.reason{margin:12px 0 0;color:var(--mute);max-width:60ch}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:28px}
+.k{border-top:1px solid var(--heroLine);padding-top:12px}.k b{display:block;font-size:44px;line-height:1;font-weight:600;white-space:nowrap}
+.k span{display:block;font-size:13px;color:var(--mute);margin-top:6px}.k small{font-size:16px;font-weight:500}
+.meter{position:relative;height:8px;border-radius:4px;background:#ffffffb3;margin-top:12px}
+.meter i{position:absolute;inset:0 auto 0 0;border-radius:4px;background:var(--soil);transition:width .6s}
+.meter u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);opacity:.6}
+.tankbox{display:flex;gap:18px;align-items:center;justify-content:center}
+.tankbox svg{width:min(240px,100%);height:auto}
+.alerts{list-style:none;margin:22px 0 0;padding:0;display:grid;gap:8px}
+.alerts li{padding:10px 14px;border-radius:8px;background:var(--card);font-size:15px}
+.alerts li.bad{background:#fde4e1;color:#8a1f15}.alerts li.warn{background:#fff1d4;color:#7a4b00}
+@media(max-width:760px){.grid{grid-template-columns:minmax(0,1fr);grid-template-areas:'lead' 'tank' 'figs' 'alerts'}.tankbox{margin-top:18px}.tankbox svg{width:170px}}
+@media(max-width:480px){.figs{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.k b{font-size:34px}}
+</style>
+<header class="band hero"><div class="wrap">
+  <div class="top">
+    <span id="devName">ระบบรดน้ำอัตโนมัติ</span>
+    <span class="chip" id="chip"><span class="dot"></span><span id="chipText">กำลังเชื่อมต่อ…</span></span>
+  </div>
+  <div class="grid">
+    <div class="lead">
+      <h1 class="title" id="title">กำลังโหลดข้อมูล…</h1>
+      <p class="reason" id="reason"></p>
+    </div>
+      <div class="figs">
+        <div class="k"><b id="soilPct">–</b><span id="soilSub">ความชื้นดิน</span>
+          <div class="meter" id="meter"><i id="meterBar" style="width:0"></i></div></div>
+        <div class="k"><b id="levelTxt">–</b><span>ระดับน้ำในถัง</span></div>
+        <div class="k"><b id="pumpTxt">–</b><span id="pumpSub">ปั๊ม</span></div>
+      </div>
+      <ul class="alerts" id="alerts"></ul>
+    <div class="tankbox"><svg id="tank" viewBox="0 0 220 260" role="img" aria-label="ระดับน้ำในถัง"></svg></div>
+  </div>
+</div></header>
+
+<style>
+.head{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between;margin-bottom:14px}
+.head p{margin:4px 0 0;color:var(--mute);font-size:14px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
+.seg button{font:inherit;font-size:15px;min-height:44px;padding:0 16px;border:0;background:transparent;color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--water);outline-offset:-2px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin-top:10px}
+.legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;padding:6px 10px;border-radius:6px;white-space:nowrap;transform:translate(-50%,-110%);display:none}
+.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);text-align:center;padding:20px}.empty[hidden]{display:none}
+</style>
+<section class="band"><div class="wrap">
+  <div class="head">
+    <div><h2 id="chartTitle">ความชื้นดินย้อนหลัง</h2><p id="chartNote">แถบสีฟ้าคือช่วงที่ปั๊มทำงาน แถบล่างคือระดับน้ำในถัง</p></div>
+    <div class="seg" role="group" aria-label="ช่วงเวลา">
+      <button id="r24" aria-pressed="true">24 ชั่วโมง</button><button id="r7" aria-pressed="false">7 วัน</button>
+    </div>
+  </div>
+  <div class="fig" id="fig"><svg id="chart"></svg><div class="tip" id="tip"></div><div class="empty" id="empty" hidden></div></div>
+  <div class="legend">
+    <span><i style="background:var(--soil)"></i>ความชื้นดิน (%)</span>
+    <span><i style="background:var(--water);opacity:.35"></i>ปั๊มทำงาน</span>
+    <span><i style="background:var(--bad)"></i>น้ำต่ำ</span>
+    <span><i style="background:var(--waterSoft)"></i>ปกติ</span>
+    <span><i style="background:var(--water)"></i>เต็ม</span>
+    <span>เส้นประ: เกณฑ์เริ่มรดและหยุดรด</span>
+  </div>
+</div></section>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:clamp(24px,4vw,56px)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:500;color:var(--mute);font-size:13px;padding:8px 10px;border-bottom:1px solid var(--line)}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap}
+.days{display:grid;gap:8px;margin-top:14px}
+.day{display:grid;grid-template-columns:5.5em minmax(0,1fr) 4.5em;gap:10px;align-items:center;font-size:14px}
+.day .bar{height:14px;border-radius:3px;background:var(--water)}
+.day .v{text-align:right;color:var(--mute);white-space:nowrap}
+.sum{display:flex;gap:28px;flex-wrap:wrap;margin-top:12px}
+.sum b{display:block;font-size:32px;font-weight:600;line-height:1.1}.sum span{font-size:13px;color:var(--mute)}
+.note{color:var(--mute);font-size:14px}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'t d' 'a m' 'b b';gap:2px 12px;padding:10px 0;border-bottom:1px solid var(--line)}.stack td{border:0;padding:0}
+.stack td:nth-child(1){grid-area:t;font-weight:600}.stack td:nth-child(2){grid-area:d}.stack td:nth-child(3){grid-area:a;color:var(--mute)}.stack td:nth-child(4){grid-area:b;color:var(--mute)}.stack td:nth-child(5){grid-area:m}
+.stack td:nth-child(3)::before{content:'เริ่ม: '}.stack td:nth-child(4)::before{content:'หยุด: '}.stack tr:nth-child(n+11){display:none}.stack td[colspan]{grid-column:1/-1}}
+</style>
+<section class="band" style="background:var(--soft)"><div class="wrap two">
+  <div>
+    <h2>ประวัติการรดน้ำ</h2>
+    <p class="note">ครั้งล่าสุดอยู่บนสุด รดเป็นช่วงละไม่เกิน 10 วินาทีแล้วพักให้น้ำซึม</p>
+    <div class="scroll"><table class="stack"><thead><tr><th>เวลาเริ่ม</th><th class="n">นาน</th><th>เริ่มเพราะ</th><th>หยุดเพราะ</th><th class="n">ความชื้น ก่อน → หลัง</th></tr></thead>
+    <tbody id="rows"></tbody></table></div>
+  </div>
+  <div>
+    <h2>สรุปวันนี้</h2>
+    <div class="sum"><div><b id="todayN">0</b><span>ครั้ง</span></div><div><b id="todayT">0 วิ</b><span>เวลาปั๊มทำงานรวม</span></div></div>
+    <h2 style="margin-top:28px">เวลารดต่อวัน 7 วัน</h2>
+    <div class="days" id="days"></div>
+  </div>
+</div></section>
+
+<style>footer{font-size:13px;color:var(--mute)}footer p{margin:0 0 6px}</style>
+<footer class="band"><div class="wrap">
+  <p id="meta">–</p>
+  <p>หน้านี้แสดงผลอย่างเดียว อ่านข้อมูลจาก Firebase Realtime Database ที่ ESP32 ส่งขึ้นทุก 5 วินาที (ค่าปัจจุบัน) และทุก 1 นาที (กราฟ)</p>
+</div></footer>
+
+<script>
+{
+// ===== ตั้งค่า: แก้ 2 บรรทัดนี้ให้ตรงกับ Firebase ของคุณ =====
+const CONFIG = {
+  dbUrl: "https://water-81c4c-default-rtdb.asia-southeast1.firebasedatabase.app",
+  device: "tank1",
+  name: "ระบบรดน้ำอัตโนมัติ"
+};
+// ==========================================================
+const CONFIGURED = !CONFIG.dbUrl.includes("YOUR-PROJECT");
+const BASE = CONFIG.dbUrl.replace(/\/$/, "") + "/devices/" + encodeURIComponent(CONFIG.device);
+const H = 3600e3, DAY = 24 * H;
+const LV = ["ต่ำ", "ปกติ", "เต็ม", "ขั้วผิดปกติ", "รอสอบเทียบ", "ไม่ใช้"];
+const TRIG = {soil: "ดินแห้ง", timer: "ตามเวลา", manual: "สั่งเอง (p)"};
+const STOP = {soil_wet: "ดินชื้นถึงเกณฑ์", time_limit: "ครบเวลารด", tank_low: "น้ำในถังต่ำ", probe_fault: "ขั้ววัดผิดปกติ",
+  tank_uncal: "ถังยังไม่สอบเทียบ", stopped: "กดหยุด (s)", calibration: "เข้าโหมดสอบเทียบ"};
+const ALERT = {tank_low: "น้ำในถังต่ำกว่าขั้ว Low", probe_fault: "ขั้ววัดระดับน้ำผิดปกติ"};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const tm = t => new Date(t).toLocaleTimeString("th-TH", {hour: "2-digit", minute: "2-digit"});
+const dt = t => new Date(t).toLocaleDateString("th-TH", {day: "numeric", month: "short"});
+const ago = ms => ms < 60e3 ? Math.round(ms / 1e3) + " วินาที" : ms < H ? Math.round(ms / 60e3) + " นาที" : ms < DAY ? Math.round(ms / H) + " ชั่วโมง" : Math.round(ms / DAY) + " วัน";
+const secs = ms => { const s = Math.round(ms / 1e3); return s < 60 ? s + " วิ" : Math.floor(s / 60) + " นาที " + (s % 60) + " วิ"; };
+const num = v => typeof v === "number" && isFinite(v);
+
+let live = null, lastTs = 0, lastSeen = 0, firstFresh = false;
+let hist = [], events = [], range = DAY;
+$("devName").textContent = CONFIG.name + " · " + CONFIG.device;
+
+// ---------- ส่วนบน: สรุป ตัวเลขหลัก ถัง แจ้งเตือน ----------
+function online() {
+  if (!live || !num(live.ts)) return false;
+  if (lastSeen && Date.now() - lastSeen < 20e3) return true;
+  return !lastSeen && firstFresh;
+}
+function renderTop() {
+  const on = online(), L = live;
+  $("chip").className = "chip " + (L ? (on ? "on" : "off") : "");
+  $("chipText").textContent = !L ? "ยังไม่มีข้อมูล" : on ? "ออนไลน์ · อัปเดต " + tm(L.ts) : "ออฟไลน์ · ล่าสุด " + dt(L.ts) + " " + tm(L.ts);
+  if (!L) { $("title").textContent = "ยังไม่มีข้อมูลจากอุปกรณ์"; $("reason").textContent = "ตรวจว่า ESP32 เชื่อมต่อ WiFi และตั้งค่า Firebase แล้ว"; drawTank(-1); return; }
+  const soil = num(L.soilPct) ? L.soilPct : -1;
+  $("title").textContent = !on ? "อุปกรณ์ออฟไลน์" : L.pump ? "กำลังรดน้ำ" : L.level === 0 ? "น้ำในถังต่ำ ปั๊มถูกล็อก"
+    : soil < 0 ? "อ่านความชื้นดินไม่ได้" : soil < L.soilOn ? "ดินแห้ง " + soil + "% รอรอบรด" : "ดินชื้น " + soil + "% ยังไม่ต้องรด";
+  $("reason").textContent = on ? "สถานะจากอุปกรณ์: " + (L.reason || "–") : "ไม่ได้รับข้อมูลมา " + ago(Math.max(0, Date.now() - L.ts)) + " ค่าด้านล่างเป็นค่าล่าสุดที่ได้รับ";
+  $("soilPct").innerHTML = soil >= 0 ? soil + "<small>%</small>" : "–";
+  const prev = hist.filter(p => p.ts <= L.ts - H && p.soil >= 0).pop();
+  $("soilSub").textContent = "ความชื้นดิน" + (prev && soil >= 0 ? " · " + (soil - prev.soil >= 0 ? "+" : "") + (soil - prev.soil) + " จาก 1 ชม.ก่อน" : "");
+  $("meterBar").style.width = Math.max(0, soil) + "%";
+  $("meter").querySelectorAll("u").forEach(u => u.remove());
+  for (const v of [L.soilOn, L.soilOff]) if (num(v)) { const u = document.createElement("u"); u.style.left = v + "%"; u.title = v + "%"; $("meter").append(u); }
+  $("levelTxt").textContent = L.useTank === false ? "ไม่ใช้" : (LV[L.level] ?? "–");
+  $("pumpTxt").textContent = L.pump ? "เปิด" : "ปิด";
+  $("pumpSub").textContent = "ปั๊ม · โหมดอัตโนมัติ" + (L.auto ? "เปิด" : "ปิด");
+  drawTank(L.useTank === false ? 5 : L.level);
+  const a = [];
+  if (!on) a.push(["bad", "อุปกรณ์ออฟไลน์ ไม่ได้รับข้อมูลมา " + ago(Math.max(0, Date.now() - L.ts))]);
+  if (L.level === 0) a.push(["bad", "น้ำในถังต่ำกว่าขั้ว Low ปั๊มถูกล็อกไว้ ให้เติมน้ำ"]);
+  if (L.level === 3) a.push(["bad", "ขั้ววัดระดับน้ำผิดปกติ (High เปียกแต่ Low แห้ง) ตรวจสายขั้ววัด"]);
+  if (L.level === 4) a.push(["warn", "ถังยังไม่สอบเทียบ ระบบจะไม่เปิดปั๊ม"]);
+  if (L.useSoil && soil < 0) a.push(["warn", "อ่านเซนเซอร์ความชื้นดินไม่ได้ หรือยังไม่สอบเทียบ"]);
+  if (!L.auto) a.push(["warn", "โหมดอัตโนมัติปิดอยู่ ระบบจะไม่รดเอง"]);
+  const recent = events.filter(e => e.kind === "alert" && e.ts > Date.now() - DAY).slice(-3).reverse();
+  for (const e of recent) a.push(["", "ย้อนหลัง: " + (ALERT[e.code] || e.code) + " เมื่อ " + dt(e.ts) + " " + tm(e.ts)]);
+  if (!a.length) a.push(["", "ไม่มีการแจ้งเตือน"]);
+  $("alerts").innerHTML = a.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join("");
+  $("meta").textContent = "อุปกรณ์ " + CONFIG.device + (num(L.rssi) ? " · สัญญาณ WiFi " + L.rssi + " dBm" : "") + (num(L.uptime) ? " · เปิดเครื่องมา " + ago(L.uptime * 1e3) : "") + (num(L.soilAdc) ? " · ADC ดิน " + L.soilAdc : "");
+}
+// ถังน้ำพร้อมขั้ว High/Low แบบหลอดแก้วดูระดับ
+function drawTank(lv) {
+  const fill = {0: 0.12, 1: 0.5, 2: 0.88}[lv], col = lv === 0 ? "#e05a4c" : "#2b93e0";
+  const x = 40, y = 30, w = 120, h = 200, wy = fill ? y + h * (1 - fill) : y + h;
+  const probe = (py, name) => `<line x1="${x + w + 6}" x2="${x + w + 26}" y1="${py}" y2="${py}" stroke="#0b2a45" stroke-width="2"/><text x="${x + w + 32}" y="${py + 5}" fill="#0b2a45" font-size="14">${name}</text>`;
+  $("tank").innerHTML = `<defs><linearGradient id="wg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".95"/><stop offset="1" stop-color="${col}" stop-opacity=".55"/></linearGradient>
+  <clipPath id="tc"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14"/></clipPath></defs>
+  <ellipse cx="${x + w / 2}" cy="${y + h + 12}" rx="${w * 0.62}" ry="9" fill="#0b2a45" opacity=".12"/>
+  <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#ffffff99" stroke="#0b2a45" stroke-opacity=".45" stroke-width="2"/>
+  <g clip-path="url(#tc)">${fill ? `<rect x="${x}" y="${wy}" width="${w}" height="${y + h - wy}" fill="url(#wg)"/><path d="M${x} ${wy} q${w / 4} -7 ${w / 2} 0 t${w / 2} 0" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="2"/>` : ""}
+  <rect x="${x + 10}" y="${y + 10}" width="10" height="${h - 20}" rx="5" fill="#fff" opacity=".12"/></g>
+  ${probe(y + h * 0.25, "High")}${probe(y + h * 0.75, "Low")}
+  <text x="${x + w / 2}" y="${y + h / 2 + 8}" text-anchor="middle" fill="#0b2a45" font-size="20" font-weight="600">${fill ? "" : lv === 5 ? "ไม่ใช้" : lv === 3 ? "ตรวจขั้ว" : lv === 4 ? "สอบเทียบ" : "–"}</text>`;
+}
+
+// ---------- กราฟความชื้น + ช่วงปั๊ม + แถบระดับน้ำ ----------
+const svg = $("chart"), tip = $("tip");
+function waterSpans() { return events.filter(e => e.kind === "water" && num(e.durMs)).map(e => [e.ts - e.durMs, e.ts]); }
+function draw() {
+  const W = svg.clientWidth, Ht = svg.clientHeight; if (!W || !Ht) return;
+  const end = live && num(live.ts) ? Math.max(Date.now(), live.ts) : Date.now(), start = end - range;
+  const pts = hist.filter(p => p.ts >= start);
+  $("empty").hidden = pts.length > 1; $("empty").textContent = "ยังไม่มีข้อมูลย้อนหลังในช่วงนี้";
+  const small = W < 520, m = {l: small ? 30 : 40, r: small ? 8 : 70, t: 12, b: 48};
+  const pw = W - m.l - m.r, ph = Ht - m.t - m.b, band = 12;
+  const X = t => m.l + (t - start) / range * pw, Y = v => m.t + (1 - v / 100) * ph;
+  let s = "";
+  for (const v of [0, 25, 50, 75, 100]) s += `<line x1="${m.l}" x2="${m.l + pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end" font-size="12" fill="var(--mute)">${v}</text>`;
+  for (const [a, b] of waterSpans()) if (b >= start) { const x0 = X(Math.max(a, start)); s += `<rect x="${x0}" y="${m.t}" width="${Math.max(3, X(b) - x0)}" height="${ph}" fill="var(--water)" opacity=".32"/>`; }
+  const on = live?.soilOn ?? 35, off = live?.soilOff ?? 60;
+  for (const [v, t] of [[on, "เริ่มรด"], [off, "หยุดรด"]]) s += `<line x1="${m.l}" x2="${m.l + pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--ink)" stroke-dasharray="4 4" opacity=".5"/>` + (small ? "" : `<text x="${m.l + pw + 6}" y="${Y(v) + 4}" font-size="12" fill="var(--mute)">${t} ${v}%</text>`);
+  const gap = range === DAY ? 5 * 60e3 : 20 * 60e3;
+  let d = "", prev = null;
+  for (const p of pts) { if (p.soil < 0) { prev = null; continue; } d += (prev && p.ts - prev.ts < gap ? "L" : "M") + X(p.ts).toFixed(1) + " " + Y(p.soil).toFixed(1); prev = p; }
+  s += `<path d="${d}" fill="none" stroke="var(--soil)" stroke-width="2.2" stroke-linejoin="round"/>`;
+  const by = m.t + ph + 6;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[i + 1], x0 = X(p.ts), x1 = q && q.ts - p.ts < gap ? X(q.ts) : x0 + 2;
+    const c = p.level === 0 ? "var(--bad)" : p.level === 1 ? "var(--waterSoft)" : p.level === 2 ? "var(--water)" : "var(--mute)";
+    s += `<rect x="${x0}" y="${by}" width="${Math.max(1, x1 - x0 + 0.5)}" height="${band}" fill="${c}"/>`;
+  }
+  // ป้ายแกนเวลา: 24 ชม. ทุก 3 ชม. (มือถือ 6 ชม.), 7 วัน ทุกเที่ยงคืน (มือถือวันเว้นวัน)
+  const t0 = new Date(start);
+  if (range === DAY) { const sh = small ? 6 : 3; t0.setMinutes(0, 0, 0); do t0.setHours(t0.getHours() + 1); while (t0.getHours() % sh); }
+  else { t0.setHours(24, 0, 0, 0); }
+  const step = range === DAY ? (small ? 6 : 3) * H : (small ? 2 : 1) * DAY;
+  for (let t = t0.getTime(); t <= end; t += step) {
+    const x = X(t); if (x < m.l + 14 || x > m.l + pw - 14) continue;
+    s += `<line x1="${x}" x2="${x}" y1="${m.t + ph}" y2="${m.t + ph + 4}" stroke="var(--mute)"/><text x="${x}" y="${by + band + 18}" text-anchor="middle" font-size="12" fill="var(--mute)">${range === DAY ? tm(t) : dt(t)}</text>`;
+  }
+  s += `<line id="cross" y1="${m.t}" y2="${by + band}" stroke="var(--ink)" opacity="0"/>`;
+  svg.innerHTML = s;
+  svg.onpointermove = ev => {
+    const r = svg.getBoundingClientRect(), x = ev.clientX - r.left, t = start + (x - m.l) / pw * range;
+    if (x < m.l || x > m.l + pw || !pts.length) { tip.style.display = "none"; return; }
+    let best = pts[0]; for (const p of pts) if (Math.abs(p.ts - t) < Math.abs(best.ts - t)) best = p;
+    const c = svg.querySelector("#cross"); c.setAttribute("x1", X(best.ts)); c.setAttribute("x2", X(best.ts)); c.setAttribute("opacity", ".35");
+    tip.style.display = "block"; tip.style.left = Math.min(Math.max(X(best.ts), 70), W - 70) + "px"; tip.style.top = Y(Math.max(best.soil, 0)) + "px";
+    tip.textContent = dt(best.ts) + " " + tm(best.ts) + " · ดิน " + (best.soil >= 0 ? best.soil + "%" : "–") + " · ถัง" + (LV[best.level] ?? "–");
+  };
+  svg.onpointerleave = () => { tip.style.display = "none"; const c = svg.querySelector("#cross"); if (c) c.setAttribute("opacity", "0"); };
+}
+const ro = new ResizeObserver(draw); ro.observe(svg);
+for (const [id, r] of [["r24", DAY], ["r7", 7 * DAY]]) $(id).onclick = () => {
+  range = r; $("r24").setAttribute("aria-pressed", r === DAY); $("r7").setAttribute("aria-pressed", r !== DAY);
+  $("chartTitle").textContent = "ความชื้นดินย้อนหลัง " + (r === DAY ? "24 ชั่วโมง" : "7 วัน"); draw();
+};
+
+// ---------- ประวัติการรดและสรุปรายวัน ----------
+function renderHistory() {
+  const w = events.filter(e => e.kind === "water" && num(e.durMs)).sort((a, b) => b.ts - a.ts);
+  $("rows").innerHTML = w.slice(0, 20).map(e => `<tr><td>${esc(dt(e.ts - e.durMs) + " " + tm(e.ts - e.durMs))}</td><td class="n">${esc(secs(e.durMs))}</td>
+    <td>${esc(TRIG[e.trigger] || e.trigger)}</td><td>${esc(STOP[e.stop] || e.stop)}</td>
+    <td class="n">${esc((e.soilStart >= 0 ? e.soilStart + "%" : "–") + " → " + (e.soilEnd >= 0 ? e.soilEnd + "%" : "–"))}</td></tr>`).join("")
+    || `<tr><td colspan="5" class="note">ยังไม่มีการรดน้ำใน 7 วันที่ผ่านมา</td></tr>`;
+  const days = [];
+  for (let i = 6; i >= 0; i--) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i); days.push({t: d.getTime(), n: 0, ms: 0}); }
+  for (const e of w) for (const d of days) if (e.ts >= d.t && e.ts < d.t + DAY) { d.n++; d.ms += e.durMs; }
+  const max = Math.max(1, ...days.map(d => d.ms)), today = days[6];
+  $("todayN").textContent = today.n; $("todayT").textContent = secs(today.ms);
+  $("days").innerHTML = days.map((d, i) => `<div class="day"><span>${i === 6 ? "วันนี้" : esc(new Date(d.t).toLocaleDateString("th-TH", {weekday: "short", day: "numeric"}))}</span>
+    <div><div class="bar" style="width:${(d.ms / max * 100).toFixed(1)}%"></div></div><span class="v">${esc(secs(d.ms))}</span></div>`).join("");
+}
+function renderAll() { renderTop(); draw(); renderHistory(); }
+
+// ---------- รับข้อมูลจาก Firebase (REST + EventSource) ----------
+function setLive(v) {
+  if (v && num(v.ts) && v.ts !== lastTs) { if (lastTs) lastSeen = Date.now(); else firstFresh = Math.abs(Date.now() - v.ts) < 60e3; lastTs = v.ts; }
+  live = v; renderTop();
+}
+const query = since => '.json?orderBy=' + encodeURIComponent('"ts"') + '&startAt=' + Math.floor(since);
+const rows = obj => Object.values(obj || {}).filter(r => r && num(r.ts)).sort((a, b) => a.ts - b.ts);
+async function loadHistory() {
+  const since = hist.length ? hist[hist.length - 1].ts + 1 : Date.now() - 7 * DAY;
+  const r = await fetch(BASE + "/history" + query(since)); if (!r.ok) throw new Error("history " + r.status);
+  hist = hist.concat(rows(await r.json())).filter(p => p.ts > Date.now() - 7 * DAY - H);
+}
+async function loadEvents() {
+  const r = await fetch(BASE + "/events" + query(Date.now() - 8 * DAY)); if (!r.ok) throw new Error("events " + r.status);
+  events = rows(await r.json());
+}
+async function pollLive() { try { const r = await fetch(BASE + "/live.json"); if (r.ok) setLive(await r.json()); } catch (e) { console.warn(e); } }
+function startLive() {
+  let opened = false, polling = null;
+  const es = new EventSource(BASE + "/live.json");
+  es.onopen = () => { opened = true; };
+  es.addEventListener("put", e => { const m = JSON.parse(e.data); if (m.path === "/") setLive(m.data); else setLive(Object.assign({}, live, {[m.path.slice(1)]: m.data})); });
+  es.addEventListener("patch", e => { const m = JSON.parse(e.data); setLive(Object.assign({}, live, m.data)); });
+  es.onerror = () => { if (!opened && !polling) { es.close(); pollLive(); polling = setInterval(pollLive, 5e3); } };
+}
+async function refresh() {
+  try { await Promise.all([loadHistory(), loadEvents()]); } catch (e) { console.warn(e); }
+  renderAll();
+}
+
+// หน้านี้แสดงเฉพาะข้อมูลจริงจาก Firebase ไม่มีข้อมูลสมมติ
+if (CONFIGURED) { startLive(); refresh(); setInterval(refresh, 60e3); setInterval(renderTop, 5e3); }
+else {
+  renderAll();
+  $("chipText").textContent = "ยังไม่ได้ตั้งค่า";
+  $("title").textContent = "ยังไม่ได้เชื่อมต่อ Firebase";
+  $("reason").textContent = "แก้ CONFIG.dbUrl ในไฟล์ index.html เป็น URL ของ Realtime Database ของคุณ (README ข้อ 6) แล้วหน้านี้จะแสดงข้อมูลจริงจาก ESP32";
+}
+}
+</script>
+</body>
+</html>
